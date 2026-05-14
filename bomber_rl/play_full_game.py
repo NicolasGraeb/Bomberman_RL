@@ -3,31 +3,18 @@ import os
 import sys
 from typing import Dict, Tuple
 
-                                                                       
-                                                                 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 import numpy as np
 import pygame
-from stable_baselines3 import PPO
 import supersuit as ss
 from stable_baselines3.common.vec_env import VecFrameStack, VecTransposeImage
 
+from bomber.constants import EXPLOSION_1, EXPLOSION_2, EXPLOSION_3, GRASS, GRID_SIZE, STEPS_PER_PHASE, TILE_SIZE, WALL
 from bomber_rl.bomber_parallel_env import BombermanParallelEnv
-from bomber.constants import (
-    BOMB,
-    EXPLOSION_1,
-    EXPLOSION_2,
-    EXPLOSION_3,
-    GRASS,
-    WALL,
-    STEPS_PER_SECOND,
-    STEPS_PER_PHASE,
-    TILE_SIZE,
-    GRID_SIZE,
-)
+from bomber_rl.model_loading import load_sb3_model
 
 
 CELL = TILE_SIZE
@@ -38,8 +25,6 @@ WINDOW_H = WINDOW_W + HUD_H
 
 def _load_sprite(path: str, size: Tuple[int, int]) -> pygame.Surface:
     img = pygame.image.load(path)
-                                                                                
-                                                                        
     return pygame.transform.scale(img, size)
 
 
@@ -49,7 +34,8 @@ def _assets_dir() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", type=str, required=True, help="Path to SB3 PPO zip")
+    parser.add_argument("--model", type=str, required=True, help="Path to SB3 QRDQN/DQN zip")
+    parser.add_argument("--algo", type=str, default="auto", choices=["auto", "dqn", "qrdqn"])
     parser.add_argument("--fps", type=int, default=15)
     parser.add_argument("--deterministic", action="store_true")
     parser.add_argument("--frame_stack", type=int, default=4)
@@ -58,7 +44,6 @@ def main() -> None:
     assets_dir = os.path.abspath(_assets_dir())
     pygame.init()
 
-                                  
     sprite_by_val = {
         GRASS: _load_sprite(os.path.join(assets_dir, "grass.png"), (CELL, CELL)),
         WALL: _load_sprite(os.path.join(assets_dir, "wall.png"), (CELL, CELL)),
@@ -74,12 +59,9 @@ def main() -> None:
         _load_sprite(os.path.join(assets_dir, "bomb_3.png"), (CELL, CELL)),
     ]
 
-                                     
     player_sprite_by_key: Dict[str, pygame.Surface] = {}
     for pid in ["p0", "p1"]:
         for facing in ["front", "back", "left", "right"]:
-                                                                  
-                                    
             base = f"p{int(pid[1]) + 1}_{facing}"
             player_sprite_by_key[f"{pid}_{facing}"] = _load_sprite(
                 os.path.join(assets_dir, f"{base}.png"), (CELL, CELL)
@@ -96,31 +78,24 @@ def main() -> None:
     heart_empty = _load_sprite(os.path.join(assets_dir, "heart_0.png"), ui_size_item)
     bomb_icon = _load_sprite(os.path.join(assets_dir, "bomb_1.png"), ui_size_item)
 
-                         
     env = BombermanParallelEnv()
+    obs_channels_per_frame = env.observation_space("player_0").shape[2]
     vec_env = ss.pettingzoo_env_to_vec_env_v1(env)
-                                                                      
     vec_env = ss.concat_vec_envs_v1(vec_env, 1, base_class="stable_baselines3")
     vec_env = VecTransposeImage(vec_env)
     vec_env = VecFrameStack(vec_env, n_stack=args.frame_stack, channels_order="first")
 
-    model_path = args.model
-    if model_path.endswith(".zip"):
-        model_path = model_path[: -len(".zip")]
-    model = PPO.load(model_path, device="cpu")
+    model = load_sb3_model(args.model, algo=args.algo, device="cpu")
     obs = vec_env.reset()
 
-                                                                              
-                                        
     last_dir: Dict[str, str] = {"player_0": "right", "player_1": "left"}
 
-                   
     p0_x = 18
     p1_x = WINDOW_W // 2 + 18
     hud_y = WINDOW_W + 8
 
     screen = pygame.display.set_mode((WINDOW_W, WINDOW_H))
-    pygame.display.set_caption("Bomberman RL self-play (PPO)")
+    pygame.display.set_caption("Bomberman RL self-play (QRDQN)")
     clock = pygame.time.Clock()
 
     step_i = 0
@@ -130,10 +105,8 @@ def main() -> None:
             if event.type == pygame.QUIT:
                 running = False
 
-                                                                               
         actions, _ = model.predict(obs, deterministic=args.deterministic)
-                                                                               
-                                                    
+
         for i, pid in enumerate(env.possible_agents):
             act = int(actions[i])
             if act == 1:
@@ -148,55 +121,52 @@ def main() -> None:
         obs, rewards, dones, infos = vec_env.step(actions)
         step_i += 1
 
-                                                           
-                                                                              
-                                                                        
-        base_ch = obs.shape[1] - 3                              
-        obs_ch0 = obs[:, base_ch + 0]                                  
-        obs_hp = obs[:, base_ch + 1]                                          
-        obs_ammo = obs[:, base_ch + 2]                                            
+        base_ch = obs.shape[1] - obs_channels_per_frame
+        obs_walls = obs[:, base_ch + 0]
+        obs_bombs = obs[:, base_ch + 1]
+        obs_fire = obs[:, base_ch + 2]
+        obs_coin = obs[:, base_ch + 3]
+        obs_spikes = obs[:, base_ch + 4]
+        obs_self = obs[:, base_ch + 5]
+        obs_hearts_plane = obs[:, base_ch + 7]
+        obs_bombs_plane = obs[:, base_ch + 8]
 
-                              
-                                                
-        map0 = obs_ch0[0]
+        map_walls = obs_walls[0]
+        map_bombs = obs_bombs[0]
+        map_fire = obs_fire[0]
+        map_coin = obs_coin[0]
+        map_spikes = obs_spikes[0]
 
         screen.fill((20, 20, 28))
 
-             
         for y in range(GRID_SIZE):
             for x in range(GRID_SIZE):
-                v = int(map0[y, x])
-                                                                         
                 screen.blit(sprite_by_val[GRASS], (x * CELL, y * CELL))
-
-                if v == WALL:
+                if map_walls[y, x] > 127:
                     screen.blit(sprite_by_val[WALL], (x * CELL, y * CELL))
-                elif v == 9:
-                    screen.blit(sprite_by_val[9], (x * CELL, y * CELL))
-                elif v == 8:
+                elif map_coin[y, x] > 127:
                     screen.blit(sprite_by_val[8], (x * CELL, y * CELL))
-                elif v == BOMB:
-                                           
+                elif map_spikes[y, x] > 127:
+                    screen.blit(sprite_by_val[9], (x * CELL, y * CELL))
+                elif map_bombs[y, x] > 0:
                     anim = (step_i // 5) % 3
                     screen.blit(bomb_frames[int(anim)], (x * CELL, y * CELL))
-                elif v == EXPLOSION_1:
-                    screen.blit(sprite_by_val[EXPLOSION_1], (x * CELL, y * CELL))
-                elif v == EXPLOSION_2:
-                    screen.blit(sprite_by_val[EXPLOSION_2], (x * CELL, y * CELL))
-                elif v == EXPLOSION_3:
-                    screen.blit(sprite_by_val[EXPLOSION_3], (x * CELL, y * CELL))
+                elif map_fire[y, x] > 127:
+                    phase = (step_i // max(1, STEPS_PER_PHASE)) % 3
+                    screen.blit(sprite_by_val[5 + phase], (x * CELL, y * CELL))
 
-                                                                          
         for agent_idx, pid in enumerate(["player_0", "player_1"]):
-            hp_map = obs_hp[agent_idx]
-            ammo_map = obs_ammo[agent_idx]
-            coords = np.argwhere(hp_map > 0)
+            hearts_now = int(
+                round((float(np.max(obs_hearts_plane[agent_idx])) / 255.0) * BombermanParallelEnv.MAX_HEARTS)
+            )
+            if hearts_now <= 0:
+                continue
+            coords = np.argwhere(obs_self[agent_idx] > 127)
             if coords.size == 0:
-                continue                       
+                continue
             y, x = int(coords[0, 0]), int(coords[0, 1])
             dir_ = last_dir[pid]
 
-                                                                   
             if dir_ == "up":
                 facing = "back"
             elif dir_ == "down":
@@ -205,35 +175,28 @@ def main() -> None:
                 facing = dir_
 
             slot = "p0" if pid == "player_0" else "p1"
-            screen.blit(
-                player_sprite_by_key[f"{slot}_{facing}"],
-                (x * CELL, y * CELL),
-            )
+            screen.blit(player_sprite_by_key[f"{slot}_{facing}"], (x * CELL, y * CELL))
 
-                     
         pygame.draw.rect(screen, (24, 24, 30), pygame.Rect(0, WINDOW_W, WINDOW_W, HUD_H))
         pygame.draw.line(screen, (48, 48, 60), (WINDOW_W // 2, WINDOW_W + 12), (WINDOW_W // 2, WINDOW_H - 12), 2)
 
         for agent_idx, pid in enumerate(["player_0", "player_1"]):
-            hearts = int(np.max(obs_hp[agent_idx]))
-            bombs_av = int(np.max(obs_ammo[agent_idx]))
+            hearts = int(round((float(np.max(obs_hearts_plane[agent_idx])) / 255.0) * BombermanParallelEnv.MAX_HEARTS))
+            bombs_av = int(round((float(np.max(obs_bombs_plane[agent_idx])) / 255.0) * BombermanParallelEnv.MAX_BOMBS))
             p_x = p0_x if pid == "player_0" else p1_x
             screen.blit(head[pid], (p_x, hud_y + 18))
 
             row_center_y = hud_y + HUD_H // 2
             x = p_x + 92
-                            
-            for i in range(env.MAX_HEARTS):
+            for i in range(BombermanParallelEnv.MAX_HEARTS):
                 sprite = heart_full if i < hearts else heart_empty
                 screen.blit(sprite, (x, row_center_y - ui_size_item[1] // 2))
                 x += ui_size_item[0] + 4
 
-                                
             screen.blit(bomb_icon, (x + 12, row_center_y - ui_size_item[1] // 2))
             txt = hud_font.render(f"x{bombs_av}", True, (240, 240, 240))
             screen.blit(txt, (x + 12 + ui_size_item[0] + 8, row_center_y - txt.get_height() // 2))
 
-                          
         if bool(np.any(dones)):
             running = False
 
@@ -245,4 +208,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

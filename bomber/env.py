@@ -29,6 +29,8 @@ from .models import Bomb, Explosion, Player
 
 class BomberTestEnv:
     PLAYER_HIT_COOLDOWN_STEPS = 6
+    POINTS_NEW_TILE = 1
+    POINTS_REVISIT_TILE = -1
 
     def __init__(self) -> None:
         pygame.init()
@@ -42,9 +44,10 @@ class BomberTestEnv:
         self.explosions: List[Explosion] = []
         self.players: List[Player] = []
         self.player_stats = {
-            "p1": {"hearts": 2, "bombs": 3},
-            "p2": {"hearts": 2, "bombs": 3},
+            "p1": {"hearts": 2, "bombs": 3, "points": 0},
+            "p2": {"hearts": 2, "bombs": 3, "points": 0},
         }
+        self.visited_tiles: Dict[str, set[Tuple[int, int]]] = {}
         self.player_hit_cooldowns = {"p1": 0, "p2": 0}
         self.max_hearts = 2
         self.game_over = False
@@ -120,14 +123,16 @@ class BomberTestEnv:
         self.players.clear()
         self.player_hit_cooldowns = {"p1": 0, "p2": 0}
         self.player_stats = {
-            "p1": {"hearts": self.max_hearts, "bombs": 3},
-            "p2": {"hearts": self.max_hearts, "bombs": 3},
+            "p1": {"hearts": self.max_hearts, "bombs": 3, "points": 0},
+            "p2": {"hearts": self.max_hearts, "bombs": 3, "points": 0},
         }
+        self.visited_tiles = {"p1": set(), "p2": set()}
         self.game_over = False
         self.game_result_text = ""
 
         self._build_walls()
         self._place_test_players()
+        self._init_visited_tiles()
         return self.grid
 
     def _build_walls(self) -> None:
@@ -146,6 +151,10 @@ class BomberTestEnv:
             Player("p1", (1, 2), "right", PLAYER_MOVE_INTERVAL, is_bot=False),
             Player("p2", (9, 8), "left", PLAYER_MOVE_INTERVAL, is_bot=True),
         ]
+
+    def _init_visited_tiles(self) -> None:
+        for player in self.players:
+            self.visited_tiles[player.player_id].add(player.pos)
 
     def _get_player(self, player_id: str) -> Player | None:
         for player in self.players:
@@ -177,7 +186,16 @@ class BomberTestEnv:
             return False
 
         player.pos = (ny, nx)
+        self._apply_tile_score(player.player_id, player.pos)
         return True
+
+    def _apply_tile_score(self, player_id: str, pos: Tuple[int, int]) -> None:
+        visited = self.visited_tiles[player_id]
+        if pos in visited:
+            self.player_stats[player_id]["points"] += self.POINTS_REVISIT_TILE
+            return
+        visited.add(pos)
+        self.player_stats[player_id]["points"] += self.POINTS_NEW_TILE
 
     def _place_bomb_for_player(self, player: Player) -> bool:
         stats = self.player_stats[player.player_id]
@@ -242,6 +260,7 @@ class BomberTestEnv:
                 continue
             player.pos = (ny, nx)
             player.direction = direction
+            self._apply_tile_score(player.player_id, player.pos)
             return
 
         player.direction = random.choice(directions)
@@ -420,5 +439,8 @@ class BomberTestEnv:
         text_surface = self.hud_font.render(f"x{stats['bombs']}", True, (240, 240, 240))
         text_y = row_center_y - (text_surface.get_height() // 2)
         self.screen.blit(text_surface, (x + bomb.get_width() + 8, text_y))
+
+        points_surface = self.hud_font.render(f"PKT {stats['points']}", True, (255, 220, 120))
+        self.screen.blit(points_surface, (start_x + 220, text_y))
 
 
